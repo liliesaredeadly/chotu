@@ -1,0 +1,14 @@
+{
+  "profile": "product-admin",
+  "sourceRoots": ["apps/web/src"],
+  "locale": "en-IN",
+  "canonicalMap": "UX-CONTRACT.md",
+  "requiredCapabilities": ["Select/Listbox", "Form", "Scrollbar", "Toast", "CRUD"],
+  "ownership": { "Select/Listbox": "native" },
+  "requiredCommands": ["unit", "typecheck", "lint"],
+  "commands": { "unit": "npm test", "typecheck": "npm run typecheck", "lint": "npm run lint" },
+  "evidence": {
+    "crudFullFlow": "apps/api/test/repository.test.ts",
+    "failurePaths": "apps/api/test/app.test.ts"
+  }
+}

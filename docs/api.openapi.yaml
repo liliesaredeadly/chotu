@@ -1,0 +1,1053 @@
+openapi: 3.1.0
+info:
+  title: CHOTU API
+  version: 0.3.0
+  description: >-
+    Authenticated INR udhaar ledger. Money is integer paise; identities come from
+    verified Supabase JWTs. No owner ID is accepted from a caller. Ledger entries
+    are append-only. Requests and responses are JSON except raw binary transcription uploads.
+servers:
+  - url: http://localhost:4000
+    description: Local Fastify API
+  - url: http://localhost:3000/api
+    description: Local same-origin Next.js proxy
+security:
+  - bearerAuth: []
+tags:
+  - name: Health
+  - name: Identity
+  - name: Ledger
+  - name: Customers
+  - name: Assistant
+paths:
+  /health/live:
+    get:
+      tags: [Health]
+      operationId: getLiveness
+      security: []
+      summary: Check that the API process is running
+      responses:
+        '200':
+          description: Process is running; does not check dependencies
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+  /health/ready:
+    get:
+      tags: [Health]
+      operationId: getReadiness
+      security: []
+      summary: Check auth configuration and database/schema availability
+      description: Does not verify email delivery or a live Supabase user login.
+      responses:
+        '200':
+          description: Configured and ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Readiness'
+        '503':
+          description: A dependency is unavailable or not configured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Readiness'
+  /v1/me:
+    get:
+      tags: [Identity]
+      operationId: getIdentity
+      summary: Return the verified user ID
+      responses:
+        '200':
+          description: Verified identity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/overview:
+    get:
+      tags: [Ledger]
+      operationId: getOverview
+      summary: Get this user's totals and recent ledger entries
+      description: >-
+        Monthly receipts use the current calendar month in Asia/Kolkata.
+        Today's udhaar sums credit purchases with today's transaction date in Asia/Kolkata,
+        excluding payments and correction adjustments. Legacy entries use their IST posting date.
+        Receipts are recorded payments, not payment-provider settlements.
+      responses:
+        '200':
+          description: Current totals and recent entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Overview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/customers:
+    get:
+      tags: [Customers]
+      operationId: listCustomers
+      summary: List customers owned by the authenticated user
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: search
+          in: query
+          description: Search owned customer names, mobile numbers, customer codes or UUIDs; phone-like input is normalized
+          schema:
+            type: string
+            maxLength: 100
+        - name: balance
+          in: query
+          description: Filter the complete owned search before counting and pagination; outstanding means balance above zero, settled means zero (including customers without entries)
+          schema:
+            type: string
+            enum: [all, outstanding, settled]
+            default: all
+      responses:
+        '200':
+          description: A bounded customer page
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMetadata'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        maxItems: 100
+                        items:
+                          $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      tags: [Customers]
+      operationId: createCustomer
+      summary: Add a customer to this user's ledger
+      description: >-
+        Customer creation is not idempotent. If a request times out, check the
+        customer list before repeating it. Phone and customer code uniqueness are
+        enforced within the authenticated shop. Another shop can use the same values.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCustomer'
+      responses:
+        '201':
+          description: Customer saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/CustomerConflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/customers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/CustomerId'
+    get:
+      tags: [Customers]
+      operationId: getCustomer
+      summary: Read an owned customer profile and current outstanding balance
+      responses:
+        '200':
+          description: Customer profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/CustomerNotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    patch:
+      tags: [Customers]
+      operationId: updateCustomer
+      summary: Edit customer details using the last-read version
+      description: >-
+        Requires complete name, phone and customerCode plus the last-read version.
+        The owner-scoped version check is atomic. A stale version does not overwrite
+        newer details. UUID, owner, creation date and outstanding balance cannot be edited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCustomer'
+      responses:
+        '200':
+          description: Updated customer with its new version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/CustomerNotFound'
+        '409':
+          $ref: '#/components/responses/CustomerConflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/customers/{id}/entries:
+    parameters:
+      - $ref: '#/components/parameters/CustomerId'
+    get:
+      tags: [Customers]
+      operationId: listCustomerEntries
+      summary: Read an owned customer's transaction or payment history
+      description: >-
+        Checks customer ownership before returning history, including an empty page.
+        Missing and foreign customer IDs return the same 404. Entries are newest-first.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: kind
+          in: query
+          description: Omit for all activity; payment selects payment history
+          schema:
+            type: string
+            enum: [udhaar, payment, adjustment]
+      responses:
+        '200':
+          description: A bounded owned-customer history page
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMetadata'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        maxItems: 100
+                        items:
+                          $ref: '#/components/schemas/LedgerEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/CustomerNotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/entries:
+    get:
+      tags: [Ledger]
+      operationId: listEntries
+      summary: List this user's ledger entries
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: customerId
+          in: query
+          description: Restrict results to one owned customer
+          schema:
+            type: string
+            format: uuid
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [udhaar, payment, adjustment]
+      responses:
+        '200':
+          description: A bounded entry page
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMetadata'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        maxItems: 100
+                        items:
+                          $ref: '#/components/schemas/LedgerEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      tags: [Ledger]
+      operationId: createEntry
+      summary: Record udhaar, a full/partial payment or a linked correction adjustment
+      description: >-
+        A payment or decreasing adjustment cannot exceed outstanding. Adjustments require
+        a direction, reason and same-owner/same-customer entry reference. The server
+        serializes concurrent writes and stores previous/current balance snapshots. Reuse the same key and
+        payload after an uncertain network outcome; a matching replay returns
+        the original entry and receipt snapshots. A key reused with a different payload conflicts.
+        transactionDate is a real IST date from 2000 through today; omitted dates default to today.
+        Identical retries that omit the date retain the original default across midnight.
+        A request key retired by reconciliation cannot be reused; it returns REQUEST_RETIRED.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEntry'
+      responses:
+        '201':
+          description: Entry saved for the first time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntry'
+        '200':
+          description: Identical idempotent replay of an already saved entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Customer does not exist in this user's ledger
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: INSUFFICIENT_BALANCE, IDEMPOTENCY_CONFLICT or REQUEST_RETIRED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/entries/reconcile:
+    post:
+      tags: [Ledger]
+      operationId: reconcileEntryOutcome
+      summary: Resolve an uncertain transaction outcome without recording money
+      description: >-
+        Uses the authenticated owner, owned customer UUID and original idempotency key.
+        A saved request returns its immutable entry/receipt. If the key is unused, the
+        server retires it under the same advisory lock used by entry creation before
+        returning not_saved. A delayed original cannot commit with that retired key and
+        instead receives 409 REQUEST_RETIRED. This operation creates no financial entry
+        and deletes none. Do not substitute a fresh key while an outcome is unresolved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [customerId, idempotencyKey]
+              properties:
+                customerId:
+                  type: string
+                  format: uuid
+                idempotencyKey:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: Authoritatively saved or safely not saved with a retired key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileEntryResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/CustomerNotFound'
+        '409':
+          description: IDEMPOTENCY_CONFLICT — key already associated with another owned customer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/entries/{id}:
+    get:
+      tags: [Ledger]
+      operationId: getEntryReceipt
+      summary: Read an owned immutable entry and its receipt snapshots
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Entry; legacy snapshots may be null
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: NOT_FOUND — missing entry or entry belonging to another shop
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/assistant/status:
+    get:
+      tags: [Assistant]
+      operationId: getAssistantStatus
+      summary: Read assistant configuration availability
+      description: >-
+        Authenticated. Does not call the provider or prove provider health. Understanding
+        requires a configured database; transcription can be configured without one.
+      responses:
+        '200':
+          description: Configuration booleans
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/assistant/understand:
+    post:
+      tags: [Assistant]
+      operationId: understandTransaction
+      summary: Extract and validate a read-only transaction draft
+      description: >-
+        Never writes financial records. Customer candidates are owner-scoped database records;
+        only a unique exact normalized name auto-selects. Invalid or ambiguous fields, confidence
+        below 0.8, unknown language and compound commands require clarification. Limited to
+        20 requests per authenticated owner per minute; provider timeout is 30 seconds.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [transcript, language]
+              properties:
+                transcript:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                language:
+                  $ref: '#/components/schemas/VoiceLanguage'
+      responses:
+        '200':
+          description: Validated draft or explicit clarification issues, without saving
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantUnderstanding'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/AssistantRefused'
+        '429':
+          $ref: '#/components/responses/AssistantRateLimited'
+        '503':
+          $ref: '#/components/responses/AssistantUnavailable'
+  /v1/assistant/transcribe:
+    post:
+      tags: [Assistant]
+      operationId: transcribeCommand
+      summary: Transcribe a bounded recording without processing or saving a transaction
+      description: >-
+        Authenticated raw binary audio, 1–4194304 bytes. The browser captures at most
+        30 seconds. Transcription is a separate step from understanding and confirmation.
+        Limited to 12 requests per authenticated owner per minute; provider timeout is 30 seconds.
+      parameters:
+        - name: language
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/VoiceLanguage'
+      requestBody:
+        required: true
+        content:
+          audio/webm:
+            schema: { type: string, format: binary }
+          audio/mp4:
+            schema: { type: string, format: binary }
+          audio/ogg:
+            schema: { type: string, format: binary }
+          audio/wav:
+            schema: { type: string, format: binary }
+          audio/mpeg:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: Recognised original-language text and requested language hint
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text, language]
+                properties:
+                  text:
+                    type: string
+                    minLength: 1
+                    maxLength: 2000
+                  language:
+                    $ref: '#/components/schemas/VoiceLanguage'
+        '400':
+          description: INVALID_AUDIO or VALIDATION_ERROR — empty/invalid audio or query
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          description: PAYLOAD_TOO_LARGE — recording exceeds 4 MiB
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '415':
+          description: Unsupported content type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: TRANSCRIPTION_EMPTY — no clear speech recognised
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          $ref: '#/components/responses/AssistantRateLimited'
+        '503':
+          $ref: '#/components/responses/AssistantUnavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: Supabase JWT (ES256 or RS256)
+  parameters:
+    CustomerId:
+      name: id
+      in: path
+      required: true
+      description: Permanent customer UUID; ownership is derived from the access token
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Offset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 1000000
+        default: 0
+  responses:
+    AssistantUnavailable:
+      description: AI_NOT_CONFIGURED, AI_QUOTA_EXCEEDED (provider billing or account limit needs attention), AI_UNAVAILABLE, AI_RESPONSE_INVALID, AUTH_NOT_CONFIGURED or DB_NOT_CONFIGURED
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    AssistantRefused:
+      description: AI_REFUSED — provider refused extraction; manual recording remains available
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    AssistantRateLimited:
+      description: RATE_LIMITED or AI_RATE_LIMITED — application/provider request limit
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    CustomerNotFound:
+      description: NOT_FOUND — missing customer or customer belonging to another shop
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    CustomerConflict:
+      description: DUPLICATE_PHONE, DUPLICATE_CUSTOMER_CODE or CUSTOMER_VERSION_CONFLICT
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    BadRequest:
+      description: VALIDATION_ERROR — invalid body, header or query
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Unauthorized:
+      description: UNAUTHORIZED — missing, expired or invalid access token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Unavailable:
+      description: AUTH_NOT_CONFIGURED, DB_NOT_CONFIGURED or SERVICE_UNAVAILABLE
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+  schemas:
+    Readiness:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        checks:
+          type: object
+          required: [database, auth]
+          properties:
+            database:
+              type: string
+              enum: [ok, not_configured, unavailable]
+            auth:
+              type: string
+              enum: [configured, not_configured]
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+      description: >-
+        All routes can additionally return 429 RATE_LIMITED or 500 INTERNAL_ERROR
+        with this envelope. Client errors never contain SQL or credentials.
+    PageMetadata:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+    CreateCustomer:
+      type: object
+      additionalProperties: false
+      required: [name, phone]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Trimmed Unicode customer name
+        phone:
+          $ref: '#/components/schemas/IndianMobileInput'
+        customerCode:
+          $ref: '#/components/schemas/CustomerCodeInput'
+    UpdateCustomer:
+      type: object
+      additionalProperties: false
+      required: [name, phone, customerCode, version]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Trimmed Unicode customer name
+        phone:
+          $ref: '#/components/schemas/IndianMobileInput'
+        customerCode:
+          $ref: '#/components/schemas/CustomerCodeInput'
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483646
+          description: Last-read customer version; an atomic stale-version check prevents lost updates
+    IndianMobileInput:
+      type: string
+      maxLength: 32
+      description: >-
+        Required Indian mobile. Accepts ten national digits starting 6–9, or a +91/91
+        prefix, with optional spaces, parentheses and hyphens. Saved as +91 plus ten digits.
+      examples: ['9876543210', '+91 98765 43210', '91-98765-43210']
+    CustomerCodeInput:
+      type: string
+      minLength: 1
+      maxLength: 32
+      pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,31}$'
+      description: >-
+        Shop-specific identifier, trimmed and normalized to uppercase. Unique within the
+        authenticated shop. Omit only on create to generate a code.
+    Customer:
+      type: object
+      required:
+        [
+          id,
+          customerCode,
+          name,
+          phone,
+          balancePaise,
+          lastTransactionAt,
+          createdAt,
+          updatedAt,
+          version,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Permanent globally unique customer ID
+        customerCode:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: '^[A-Z0-9][A-Z0-9-]{0,31}$'
+        name:
+          type: string
+        phone:
+          type: [string, 'null']
+          description: Canonical mobile for new/updated records; legacy null phones remain readable
+        balancePaise:
+          type: integer
+          minimum: 0
+        lastTransactionAt:
+          type: [string, 'null']
+          format: date-time
+          description: Latest server posting timestamp in this owned customer's ledger, including adjustments; null before the first transaction
+        createdAt:
+          type: string
+          format: date-time
+          description: Original customer account creation timestamp
+        updatedAt:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+    CreateEntry:
+      type: object
+      additionalProperties: false
+      required: [customerId, kind, amountPaise]
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [udhaar, payment, adjustment]
+        amountPaise:
+          type: integer
+          minimum: 1
+          maximum: 100000000
+          description: Positive integer paise; 100 paise is one rupee
+        note:
+          type: string
+          maxLength: 500
+          description: Optional trimmed description; a nonempty correction reason is required for adjustments
+        transactionDate:
+          type: string
+          format: date
+          description: Valid IST date from 2000-01-01 through today; defaults to today when omitted
+        adjustmentDirection:
+          type: string
+          enum: [increase, decrease]
+          description: Required only for adjustments; forbidden on purchases/payments
+        correctsEntryId:
+          type: string
+          format: uuid
+          description: Required only for adjustments; reference must belong to the same owner and customer
+      allOf:
+        - if:
+            properties:
+              kind: { const: adjustment }
+          then:
+            required: [adjustmentDirection, correctsEntryId, note]
+            properties:
+              note: { minLength: 1 }
+          else:
+            not:
+              anyOf:
+                - required: [adjustmentDirection]
+                - required: [correctsEntryId]
+    LedgerEntry:
+      type: object
+      required:
+        [
+          id,
+          customerId,
+          customerName,
+          kind,
+          amountPaise,
+          note,
+          createdAt,
+          transactionDate,
+          adjustmentDirection,
+          correctsEntryId,
+          previousBalancePaise,
+          currentBalancePaise,
+          balanceChangePaise,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerName:
+          type: string
+        kind:
+          type: string
+          enum: [udhaar, payment, adjustment]
+        amountPaise:
+          type: integer
+          minimum: 1
+          maximum: 100000000
+        note:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+          description: Immutable server posting timestamp
+        transactionDate:
+          type: string
+          format: date
+          description: IST business date; legacy fallback is the original posting date in IST
+        adjustmentDirection:
+          type: [string, 'null']
+          enum: [increase, decrease, null]
+        correctsEntryId:
+          type: [string, 'null']
+          format: uuid
+        previousBalancePaise:
+          type: [integer, 'null']
+          minimum: 0
+          description: Server balance before posting; null for legacy entries without a stored snapshot
+        currentBalancePaise:
+          type: [integer, 'null']
+          minimum: 0
+          description: Server balance after this entry; preserved on idempotent replay, not a live account balance
+        balanceChangePaise:
+          type: integer
+          minimum: -100000000
+          maximum: 100000000
+          description: Signed server-derived amount affecting outstanding
+    ReconcileEntryResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, entry]
+          properties:
+            status:
+              type: string
+              const: saved
+            entry:
+              $ref: '#/components/schemas/LedgerEntry'
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status:
+              type: string
+              const: not_saved
+    VoiceLanguage:
+      type: string
+      enum: [hi, bn, en, hinglish]
+    AssistantStatus:
+      type: object
+      required: [understanding, transcription]
+      properties:
+        understanding:
+          type: boolean
+        transcription:
+          type: boolean
+    TransactionExtraction:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          customerName,
+          kind,
+          amountRupees,
+          description,
+          transactionDate,
+          language,
+          confidence,
+          multipleTransactions,
+        ]
+      properties:
+        customerName:
+          type: [string, 'null']
+          maxLength: 100
+        kind:
+          type: [string, 'null']
+          enum: [udhaar, payment, null]
+        amountRupees:
+          type: [string, 'null']
+          maxLength: 32
+          description: Model-extracted decimal string; exact parsing/validation occurs on the server
+        description:
+          type: [string, 'null']
+          maxLength: 500
+        transactionDate:
+          type: [string, 'null']
+          maxLength: 10
+          description: Extracted date, possibly invalid; clarification issues govern whether it can become a draft
+        language:
+          type: string
+          enum: [hi, bn, en, hinglish, unknown]
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Model estimate, not a correctness guarantee
+        multipleTransactions:
+          type: boolean
+    AssistantUnderstanding:
+      type: object
+      required: [status, transcript, extraction, candidates, customer, draft, issues]
+      properties:
+        status:
+          type: string
+          enum: [ready, clarification_required]
+        transcript:
+          type: string
+        extraction:
+          $ref: '#/components/schemas/TransactionExtraction'
+        candidates:
+          type: array
+          maxItems: 21
+          items:
+            $ref: '#/components/schemas/Customer'
+        customer:
+          oneOf:
+            - $ref: '#/components/schemas/Customer'
+            - type: 'null'
+        draft:
+          oneOf:
+            - allOf:
+                - $ref: '#/components/schemas/CreateEntry'
+                - properties:
+                    kind: { enum: [udhaar, payment] }
+            - type: 'null'
+        issues:
+          type: array
+          items:
+            type: string
+            enum:
+              [
+                customer_missing,
+                customer_not_found,
+                customer_ambiguous,
+                amount_missing,
+                amount_invalid,
+                type_unclear,
+                date_invalid,
+                low_confidence,
+                multiple_transactions,
+              ]
+    Overview:
+      type: object
+      required: [summary, recentEntries]
+      properties:
+        summary:
+          type: object
+          required: [outstandingPaise, todayUdhaarPaise, receivedThisMonthPaise, customerCount]
+          properties:
+            outstandingPaise:
+              type: integer
+              minimum: 0
+            todayUdhaarPaise:
+              type: integer
+              minimum: 0
+              description: Credit purchases dated today in Asia/Kolkata; excludes payments and adjustments
+            receivedThisMonthPaise:
+              type: integer
+              minimum: 0
+            customerCount:
+              type: integer
+              minimum: 0
+        recentEntries:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
